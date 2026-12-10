@@ -659,7 +659,7 @@ impl DirectBuiltin {
             Self::ObjectHasOwnProperty => {
                 ObjectPrototype::has_own_property_directly(agent, this?, arguments, gc)
             }
-            Self::DateNow => Self::date_now(),
+            Self::DateNow => Self::date_now(agent),
             Self::FunctionCall => None,
             _ => MathObject::run_direct(agent, self, arguments, gc),
         }
@@ -694,12 +694,12 @@ impl DirectBuiltin {
     }
 
     #[cfg(feature = "date")]
-    fn date_now<'gc>() -> Option<Value<'gc>> {
-        Some(crate::ecmascript::DateConstructor::now_value())
+    fn date_now<'gc>(agent: &Agent) -> Option<Value<'gc>> {
+        Some(crate::ecmascript::DateConstructor::now_value(agent))
     }
 
     #[cfg(not(feature = "date"))]
-    fn date_now<'gc>() -> Option<Value<'gc>> {
+    fn date_now<'gc>(_: &Agent) -> Option<Value<'gc>> {
         None
     }
 }
