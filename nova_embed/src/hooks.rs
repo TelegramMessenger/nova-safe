@@ -77,6 +77,19 @@ impl HostHooks for EmbedHooks {
         })
     }
 
+    fn current_time_ms(&self) -> i64 {
+        current().map_or_else(nova_vm::ecmascript::system_time_ms, |shared| {
+            shared.host.current_time_ms()
+        })
+    }
+
+    /// Asked by `Engine::new` as it makes the Agent, inside its entry.
+    fn math_random_seed(&self) -> (u64, u64) {
+        current().map_or_else(nova_vm::ecmascript::os_random_seed, |shared| {
+            shared.host.math_random_seed()
+        })
+    }
+
     fn enqueue_generic_job(&self, _job: Job) {
         // Only Atomics.waitAsync makes these, and the widget build has no
         // Atomics.

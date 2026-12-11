@@ -75,6 +75,20 @@ pub trait Host {
         0
     }
 
+    /// Milliseconds since the epoch: Date's current time. The default is the
+    /// system clock, which `wasm32-unknown-unknown` does not have.
+    fn current_time_ms(&self) -> i64 {
+        nova_vm::ecmascript::system_time_ms()
+    }
+
+    /// The seed of this engine's Math.random, asked once as it is made:
+    /// unpredictable to scripts, and different for every engine. The default
+    /// draws on the OS random source, which `wasm32-unknown-unknown` does not
+    /// have.
+    fn math_random_seed(&self) -> (u64, u64) {
+        nova_vm::ecmascript::os_random_seed()
+    }
+
     /// Bytes this engine's allocations hold right now, when the embedder's
     /// allocator counts them. With it the memory limit bounds these bytes
     /// and [`Engine::memory_used`] returns them; without it (the default)

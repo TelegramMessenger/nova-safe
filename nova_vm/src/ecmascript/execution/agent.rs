@@ -407,6 +407,25 @@ pub trait HostHooks: core::fmt::Debug {
         0
     }
 
+    /// Milliseconds since the epoch: the current time of Date.now and of a
+    /// Date made without a time value. The default is [`system_time_ms`];
+    /// a target without a system clock (`wasm32-unknown-unknown`, where it
+    /// panics) gives its own.
+    ///
+    /// Called by every Date.now: keep it cheap.
+    fn current_time_ms(&self) -> i64 {
+        system_time_ms()
+    }
+
+    /// The seed of a new Agent's Math.random, asked once as the Agent is
+    /// made. It must be unpredictable to scripts and differ between Agents.
+    /// The default is [`os_random_seed`]; a target without an OS random
+    /// source (`wasm32-unknown-unknown`, where std's hash keys are fixed and
+    /// every Agent would get the same sequence) gives its own.
+    fn math_random_seed(&self) -> (u64, u64) {
+        os_random_seed()
+    }
+
     /// ### [19.2.1.2 HostEnsureCanCompileStrings ( calleeRealm )](https://tc39.es/ecma262/#sec-hostensurecancompilestrings)
     #[allow(unused_variables)]
     fn ensure_can_compile_strings<'a>(
@@ -995,8 +1014,8 @@ pub struct Agent {
     /// \[\[AsyncEvaluationOrder]] field of modules that are asynchronous or
     /// have asynchronous dependencies.
     module_async_evaluation_count: u32,
-    /// xorshift128+ state of Math.random, seeded per Agent from std's
-    /// OS-random SipHash keys.
+    /// xorshift128+ state of Math.random, seeded per Agent by
+    /// [`HostHooks::math_random_seed`].
     math_random_state: (u64, u64),
     /// Set when code being compiled outgrew one of the bytecode's index
     /// spaces ("too many ..."): the code that parsed it reports a SyntaxError.
@@ -1027,7 +1046,11 @@ impl Agent {
             kept_alive: false,
             private_names_counter: 0,
             module_async_evaluation_count: 0,
-            math_random_state: random_seed(),
+            math_random_state: {
+                let (s0, s1) = host_hooks.math_random_seed();
+                // xorshift128+ must not start from the all-zero state.
+                (s0 | 1, s1)
+            },
             limits: Limits::default(),
             compile_limit_error: None,
         }
@@ -1967,11 +1990,21 @@ fn panic_corrupted_agent() -> ! {
     panic!("Agent is corrupted")
 }
 
+/// The system clock in milliseconds since the epoch: the default of
+/// [`HostHooks::current_time_ms`].
+pub fn system_time_ms() -> i64 {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .expect("Time went backwards");
+    i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
+}
+
 /// A seed for Math.random that a script cannot predict: SipHash outputs under
 /// fresh std `RandomState` keys, which std draws from the OS random source
 /// (once per thread, then varied per `RandomState`), mixed with a process-wide
-/// counter so that two Agents never share a seed.
-fn random_seed() -> (u64, u64) {
+/// counter so that two Agents never share a seed. The default of
+/// [`HostHooks::math_random_seed`].
+pub fn os_random_seed() -> (u64, u64) {
     use std::{
         hash::{BuildHasher, RandomState},
         sync::atomic::{AtomicU64, Ordering},
@@ -1981,6 +2014,5 @@ fn random_seed() -> (u64, u64) {
     let keys = RandomState::new();
     let s0 = keys.hash_one((agent_number, 0u8));
     let s1 = keys.hash_one((agent_number, 1u8));
-    // xorshift128+ must not start from the all-zero state.
-    (s0 | 1, s1)
+    (s0, s1)
 }

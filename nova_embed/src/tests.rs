@@ -21645,3 +21645,63 @@ fn copies_of_shared_text_obey_the_limit_and_the_engine_goes_on() {
         Ok(Completion::Number(2.0))
     );
 }
+
+/// A host with its own clock and Math.random seed, as on a target without a
+/// system clock or an OS random source.
+struct FixedClockAndSeed;
+
+impl Host for FixedClockAndSeed {
+    fn call(&self, _id: u32, _args: Vec<HostArg>) -> HostReturn {
+        HostReturn::Undefined
+    }
+    fn current_time_ms(&self) -> i64 {
+        1_700_000_000_123
+    }
+    fn math_random_seed(&self) -> (u64, u64) {
+        (7, 11)
+    }
+}
+
+fn fixed_engine() -> Engine {
+    Engine::new(
+        EngineOptions {
+            memory_limit: 0,
+            stack_limit: 0,
+        },
+        Box::new(FixedClockAndSeed),
+    )
+    .expect("engine")
+}
+
+#[test]
+fn dates_take_the_hosts_clock() {
+    let mut engine = fixed_engine();
+    for source in [
+        "Date.now()",
+        "new Date().getTime()",
+        "(function () { var n = 0; for (var i = 0; i < 3; i++) n = Date.now(); return n; })()",
+    ] {
+        assert_eq!(
+            engine.evaluate(source, false),
+            Ok(Completion::Number(1_700_000_000_123.0)),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        engine.evaluate(
+            "String(Date() === new Date(1700000000123).toString())",
+            false
+        ),
+        Ok(Completion::String("true".into())),
+    );
+}
+
+#[test]
+fn math_random_takes_the_hosts_seed() {
+    let sequence = "[Math.random(), Math.random(), Math.random()].join()";
+    let first = fixed_engine().evaluate(sequence, false);
+    assert!(matches!(first, Ok(Completion::String(_))));
+    assert_eq!(fixed_engine().evaluate(sequence, false), first);
+    let (mut other, _) = engine();
+    assert_ne!(other.evaluate(sequence, false), first);
+}
