@@ -1438,7 +1438,7 @@ impl StringPrototype {
             let s = s.take(agent).bind(gc.nogc());
             (s, that_value)
         };
-        match s.as_wtf8_(agent).cmp(&that_value.as_wtf8_(agent)) {
+        match s.as_wtf8_(agent).cmp_utf16(that_value.as_wtf8_(agent)) {
             Ordering::Less => Ok((-1).into()),
             Ordering::Equal => Ok(0.into()),
             Ordering::Greater => Ok(1.into()),

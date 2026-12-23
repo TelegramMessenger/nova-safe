@@ -97,3 +97,8 @@ fn regexp_compile() {
 fn regexp_last_index_receiver() {
     run_test_source("regExpLastIndexReceiver.test.js");
 }
+
+#[test]
+fn string_locale_compare_utf16() {
+    run_test_source("stringLocaleCompareUtf16.test.js");
+}
