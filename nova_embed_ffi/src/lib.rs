@@ -517,6 +517,7 @@ pub unsafe extern "C" fn nova_script_compile(
     source_len: usize,
     error: *mut NovaResult,
 ) -> *mut NovaScript {
+    let _uncounted = Account::uncounted().enter();
     // SAFETY: forwarded contract.
     let Some(source) = (unsafe { read_utf8(source, source_len) }) else {
         // SAFETY: forwarded contract.
@@ -552,6 +553,7 @@ pub unsafe extern "C" fn nova_script_free(script: *mut NovaScript) {
     if script.is_null() {
         return;
     }
+    let _uncounted = Account::uncounted().enter();
     // SAFETY: from Box::into_raw in nova_script_compile and, by the contract,
     // live, unused by any call and freed only here, so this is its only owner.
     let script = unsafe { Box::from_raw(script) };

@@ -803,3 +803,226 @@ fn results_need_no_alignment() {
         nova_engine_free(engine);
     }
 }
+
+struct ScriptCallbackContext {
+    engine: Cell<*const NovaEngine>,
+    script: Cell<*mut NovaScript>,
+    compile_delta: Cell<usize>,
+    error_delta: Cell<usize>,
+    free_delta: Cell<usize>,
+}
+
+unsafe extern "C" fn script_in_callback(
+    context: *mut c_void,
+    id: u32,
+    _args: *const NovaArg,
+    _argc: usize,
+    _ret: *mut NovaReturn,
+) {
+    let context = unsafe { &*context.cast::<ScriptCallbackContext>() };
+    let account = &unsafe { &*context.engine.get() }.account;
+    if id == 1 {
+        let text = "a".repeat(200_000);
+        let source = format!("var shared_text = '{text}'; shared_text.length");
+        let mut out = blank();
+        let before = account.bytes().expect("counted engine account");
+        let script = unsafe { nova_script_compile(source.as_ptr(), source.len(), &mut out) };
+        assert!(!script.is_null());
+        unsafe { nova_result_free(&mut out) };
+        let after = account.bytes().expect("counted engine account");
+        context.compile_delta.set(after.abs_diff(before));
+        context.script.set(script);
+
+        let bad = b"let = = 1";
+        let mut err_out = blank();
+        let script_err = unsafe { nova_script_compile(bad.as_ptr(), bad.len(), &mut err_out) };
+        assert!(script_err.is_null());
+        let after_err = account.bytes().expect("counted engine account");
+        context.error_delta.set(after_err.abs_diff(after));
+        unsafe { nova_result_free(&mut err_out) };
+    } else if id == 2 {
+        let script = context.script.replace(ptr::null_mut());
+        assert!(!script.is_null());
+        let before = account.bytes().expect("counted engine account");
+        unsafe { nova_script_free(script) };
+        let after = account.bytes().expect("counted engine account");
+        context.free_delta.set(after.abs_diff(before));
+    }
+}
+
+#[test]
+fn compiled_scripts_count_on_no_engine_inside_callbacks() {
+    let context = Box::new(ScriptCallbackContext {
+        engine: Cell::new(ptr::null()),
+        script: Cell::new(ptr::null_mut()),
+        compile_delta: Cell::new(usize::MAX),
+        error_delta: Cell::new(usize::MAX),
+        free_delta: Cell::new(usize::MAX),
+    });
+    let engine = unsafe {
+        nova_engine_new(
+            0,
+            0,
+            Some(script_in_callback),
+            None,
+            (&raw const *context).cast_mut().cast::<c_void>(),
+            ptr::null_mut(),
+        )
+    };
+    assert!(!engine.is_null());
+    context.engine.set(engine);
+
+    let mut out = blank();
+    unsafe {
+        assert_eq!(
+            nova_engine_register(
+                engine,
+                b"__compile_shared".as_ptr(),
+                16,
+                1,
+                0,
+                NOVA_ARGS_VALUES,
+                &mut out,
+            ),
+            NOVA_OK
+        );
+        nova_result_free(&mut out);
+        assert_eq!(
+            nova_engine_register(
+                engine,
+                b"__free_shared".as_ptr(),
+                13,
+                2,
+                0,
+                NOVA_ARGS_VALUES,
+                &mut out,
+            ),
+            NOVA_OK
+        );
+        nova_result_free(&mut out);
+
+        assert_eq!(eval(engine, "__compile_shared()"), NOVA_OK);
+        assert!(!context.script.get().is_null());
+        assert_eq!(context.compile_delta.get(), 0);
+        assert_eq!(context.error_delta.get(), 0);
+
+        assert_eq!(
+            nova_engine_eval_script(engine, context.script.get(), &mut out),
+            NOVA_OK
+        );
+        assert_eq!(out.kind, NOVA_VALUE_NUMBER);
+        assert_eq!(out.number, 200_000.0);
+        nova_result_free(&mut out);
+
+        assert_eq!(eval(engine, "__free_shared()"), NOVA_OK);
+        assert!(context.script.get().is_null());
+        assert_eq!(context.free_delta.get(), 0);
+
+        nova_engine_free(engine);
+    }
+}
+
+struct PanickingHost {
+    process_calls: Rc<Cell<usize>>,
+}
+
+impl Host for PanickingHost {
+    fn call(&self, _id: u32, _args: Vec<HostArg>) -> HostReturn {
+        panic!("host fault");
+    }
+
+    fn for_the_process(&self, work: &mut dyn FnMut()) {
+        self.process_calls.set(self.process_calls.get() + 1);
+        let _uncounted = Account::uncounted().enter();
+        work();
+    }
+}
+
+fn dead_engine_handle(fill_all_slots: bool) -> (*mut NovaEngine, Rc<Cell<usize>>) {
+    let process_calls = Rc::new(Cell::new(0));
+    let mut engine = Engine::new(
+        EngineOptions {
+            memory_limit: 0,
+            stack_limit: 0,
+        },
+        Box::new(PanickingHost {
+            process_calls: process_calls.clone(),
+        }),
+    )
+    .expect("engine");
+    let count = if fill_all_slots {
+        nova_embed::MAX_HOST_FUNCTIONS
+    } else {
+        1
+    };
+    for index in 0..count {
+        let name = format!("__dead_slot_{index}");
+        engine
+            .register_function(&name, index as u32, 0, ArgumentMode::Values)
+            .expect("register before fault");
+    }
+    assert!(matches!(
+        engine.evaluate("__dead_slot_0()", false),
+        Err(Error::Dead(_))
+    ));
+    let handle = Box::into_raw(Box::new(NovaEngine {
+        engine: RefCell::new(engine),
+        account: Rc::new(Account::new()),
+        time_zone: Rc::new(Cell::new(None)),
+        free_requested: Cell::new(false),
+    }));
+    (handle, process_calls)
+}
+
+#[test]
+fn dead_engine_register_returns_dead_without_interning() {
+    let too_long = [b'x'; 65];
+    for fill_all_slots in [false, true] {
+        let (engine, process_calls) = dead_engine_handle(fill_all_slots);
+        let before = process_calls.get();
+        let fresh = if fill_all_slots {
+            b"__after_dead_full_slots".as_slice()
+        } else {
+            b"__after_dead_free_slots".as_slice()
+        };
+        let mut out = blank();
+        unsafe {
+            assert_eq!(
+                nova_engine_register(
+                    engine,
+                    fresh.as_ptr(),
+                    fresh.len(),
+                    99,
+                    0,
+                    NOVA_ARGS_VALUES,
+                    &mut out,
+                ),
+                NOVA_DEAD
+            );
+            nova_result_free(&mut out);
+
+            assert_eq!(
+                nova_engine_register(engine, b"".as_ptr(), 0, 99, 0, NOVA_ARGS_VALUES, &mut out),
+                NOVA_DEAD
+            );
+            nova_result_free(&mut out);
+
+            assert_eq!(
+                nova_engine_register(
+                    engine,
+                    too_long.as_ptr(),
+                    too_long.len(),
+                    99,
+                    0,
+                    NOVA_ARGS_VALUES,
+                    &mut out,
+                ),
+                NOVA_DEAD
+            );
+            nova_result_free(&mut out);
+
+            nova_engine_free(engine);
+        }
+        assert_eq!(process_calls.get(), before);
+    }
+}

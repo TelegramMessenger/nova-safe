@@ -306,6 +306,9 @@ impl Engine {
         length: u32,
         mode: ArgumentMode,
     ) -> Result<(), Error> {
+        if let State::Dead(reason) = &self.state {
+            return Err(Error::Dead(reason.clone()));
+        }
         let slot_index = self.shared.slots.borrow().len();
         let Some(behaviour) = trampolines::behaviour(slot_index) else {
             return Err(Error::Invalid(format!(
